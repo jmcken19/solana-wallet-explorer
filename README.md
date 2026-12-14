@@ -1,6 +1,6 @@
 # Solana Wallet Bubble Map
 
-Live: https://solanawallettransactions.onrender.com
+Live: https://solana-wallet-explorer.onrender.com/
 
 Paste a Solana wallet: see its holdings as a 3D bubble map, every token in a searchable list, and its latest transactions.<br>
 From this
