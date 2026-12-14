@@ -8,6 +8,9 @@ From this
 <img width="699" height="325" alt="sql" src="https://github.com/user-attachments/assets/05f9b033-57c7-44f2-934f-f5343fa46503" />
 <br>To this with claude code
 <img width="882" height="787" alt="image" src="https://github.com/user-attachments/assets/fb00a5c4-bf1b-4e7c-9316-b791ffc8046a" />
+<Latest update>
+<img width="1895" height="901" alt="Screenshot 2026-12-14 115024" src="https://github.com/user-attachments/assets/c82a1bef-ca6c-4462-b199-4efbf8e3fa2e" />
+
 
 Tech Stack: Python 3.x · Helius DAS (`searchAssets`) + Enhanced Transactions API · Jupiter Price API v3 · Three.js
 
