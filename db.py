@@ -1,11 +1,13 @@
 import psycopg2
 import psycopg2.extras
+
 from config import DATABASE_URL
 
 
 def get_connection():
-    conn = psycopg2.connect(DATABASE_URL)
-    return conn
+    if not DATABASE_URL:
+        raise RuntimeError("Set DATABASE_URL before running the PostgreSQL CLI.")
+    return psycopg2.connect(DATABASE_URL)
 
 
 def create_schema(conn) -> None:
@@ -27,7 +29,6 @@ def create_schema(conn) -> None:
     """
     with conn.cursor() as cur:
         cur.execute(sql)
-    conn.commit()
 
 
 def insert_transactions(conn, rows: list[dict]) -> int:
@@ -38,14 +39,15 @@ def insert_transactions(conn, rows: list[dict]) -> int:
         INSERT INTO transactions
             (signature, block_time, slot, fee, status, source, type,
              description, token_in, token_out, amount_out, amount_in)
-        VALUES
-            (%(signature)s, %(block_time)s, %(slot)s, %(fee)s, %(status)s,
-             %(source)s, %(type)s, %(description)s, %(token_in)s,
-             %(token_out)s, %(amount_out)s, %(amount_in)s)
+        VALUES %s
         ON CONFLICT (signature) DO NOTHING
+        RETURNING 1
+    """
+    template = """
+        (%(signature)s, %(block_time)s, %(slot)s, %(fee)s, %(status)s,
+         %(source)s, %(type)s, %(description)s, %(token_in)s, %(token_out)s,
+         %(amount_out)s, %(amount_in)s)
     """
     with conn.cursor() as cur:
-        psycopg2.extras.execute_batch(cur, sql, rows)
-        inserted = cur.rowcount
-    conn.commit()
-    return inserted
+        inserted = psycopg2.extras.execute_values(cur, sql, rows, template=template, fetch=True)
+    return len(inserted)

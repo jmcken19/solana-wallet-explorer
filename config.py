@@ -1,6 +1,11 @@
 import os
+import re
+
 from dotenv import load_dotenv
+
 load_dotenv()
+
+WALLET_ADDRESS = re.compile(r"[1-9A-HJ-NP-Za-km-z]{32,44}")
 
 # ── Helius ──────────────────────────────────────────────────────────────────
 API_KEY  = os.getenv("HELIUS_API_KEY")

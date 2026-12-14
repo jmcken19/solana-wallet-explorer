@@ -8,26 +8,37 @@ from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
 from urllib.parse import urlparse, parse_qs
 import collections
 import json
+import math
 import os
-import re
 import threading
 import time
 import traceback
 import urllib.request
 
-from config import API_KEY, BASE_URL, JUPITER_API_KEY
+from config import API_KEY, BASE_URL, JUPITER_API_KEY, WALLET_ADDRESS
 
 SOL_MINT = "So11111111111111111111111111111111111111112"
 PRICE_CHUNK = 50          # mints per price request (keeps the URL short)
-CACHE_TTL = 60            # seconds
-ADDRESS_RE = re.compile(r"^[1-9A-HJ-NP-Za-km-z]{32,44}$")   # base58, Solana address length
+CACHE_TTL = 60
+CACHE_MAX_ENTRIES = 500
+LOOKUP_WINDOW = 60
+MAX_LOOKUPS_PER_WINDOW = 30
+MAX_CONCURRENT_LOOKUPS = 4
 
-_cache = {}               # address -> (expires_at, payload)
-_cache_lock = threading.Lock()
+_cache = {}  # address -> (expires_at, payload)
+_lookup_lock = threading.Lock()
+_lookup_starts = collections.deque()
+_pending_wallets = set()
 
 
 class UserError(Exception):
     """An error whose message is safe to show to the visitor."""
+
+
+class LookupLimitError(Exception):
+    def __init__(self, retry_after):
+        super().__init__("Wallet lookups are busy. Try again shortly.")
+        self.retry_after = retry_after
 
 
 # ── Upstream calls ───────────────────────────────────────────────────────────
@@ -204,12 +215,39 @@ def build_flows(raw, wallet, holdings):
 
 
 def wallet_report(wallet):
-    now = time.time()
-    with _cache_lock:
+    with _lookup_lock:
+        now = time.monotonic()
         hit = _cache.get(wallet)
         if hit and hit[0] > now:
             return hit[1]
 
+        if wallet in _pending_wallets or len(_pending_wallets) >= MAX_CONCURRENT_LOOKUPS:
+            raise LookupLimitError(retry_after=2)
+
+        while _lookup_starts and now - _lookup_starts[0] >= LOOKUP_WINDOW:
+            _lookup_starts.popleft()
+        if len(_lookup_starts) >= MAX_LOOKUPS_PER_WINDOW:
+            retry_after = math.ceil(LOOKUP_WINDOW - (now - _lookup_starts[0]))
+            raise LookupLimitError(retry_after)
+
+        _pending_wallets.add(wallet)
+        _lookup_starts.append(now)
+
+    try:
+        payload = _fetch_wallet_report(wallet)
+        with _lookup_lock:
+            # Evict one entry at capacity so the remaining cached wallets stay available.
+            _cache.pop(wallet, None)
+            if len(_cache) >= CACHE_MAX_ENTRIES:
+                del _cache[next(iter(_cache))]
+            _cache[wallet] = (time.monotonic() + CACHE_TTL, payload)
+        return payload
+    finally:
+        with _lookup_lock:
+            _pending_wallets.remove(wallet)
+
+
+def _fetch_wallet_report(wallet):
     with ThreadPoolExecutor(max_workers=2) as pool:
         holdings_f = pool.submit(get_holdings, wallet)
         recent_f = pool.submit(get_recent_raw, wallet)
@@ -222,12 +260,7 @@ def wallet_report(wallet):
         except Exception:
             _log_error()
 
-    payload = {"address": wallet, "holdings": holdings, "transactions": recent, "flows": flows}
-    with _cache_lock:
-        if len(_cache) > 500:
-            _cache.clear()
-        _cache[wallet] = (now + CACHE_TTL, payload)
-    return payload
+    return {"address": wallet, "holdings": holdings, "transactions": recent, "flows": flows}
 
 
 def _log_error():
@@ -267,13 +300,15 @@ class Handler(BaseHTTPRequestHandler):
 
     def _wallet(self, address):
         try:
-            if not ADDRESS_RE.match(address):
+            if not WALLET_ADDRESS.fullmatch(address):
                 raise UserError("That doesn't look like a Solana wallet address. Paste the full address (32 to 44 characters).")
             if not API_KEY:
                 raise UserError("The server has no Helius API key set, so it can't read wallets right now.")
             self._json(200, wallet_report(address))
         except UserError as e:
             self._json(400, {"error": str(e)})
+        except LookupLimitError as e:
+            self._json(429, {"error": str(e)}, retry_after=e.retry_after)
         except Exception:
             _log_error()
             self._json(502, {"error": "Couldn't reach the Solana data provider. Try again in a moment."})
@@ -287,14 +322,16 @@ class Handler(BaseHTTPRequestHandler):
             return self._json(404, {"error": "Not found"})
         self._send(200, content_type, data)
 
-    def _json(self, status, obj):
-        self._send(status, "application/json", json.dumps(obj).encode())
+    def _json(self, status, obj, *, retry_after=None):
+        self._send(status, "application/json", json.dumps(obj).encode(), retry_after=retry_after)
 
-    def _send(self, status, content_type, data):
+    def _send(self, status, content_type, data, *, retry_after=None):
         self.send_response(status)
         self.send_header("Content-Type", content_type)
         self.send_header("Content-Length", str(len(data)))
         self.send_header("X-Content-Type-Options", "nosniff")
+        if retry_after is not None:
+            self.send_header("Retry-After", str(retry_after))
         self.end_headers()
         self.wfile.write(data)
 
